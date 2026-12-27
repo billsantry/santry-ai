@@ -139,15 +139,15 @@ header img{height:23px}header .in{height:52px}
 <section class="band"><div class="in two">
 <h2>What’s real here</h2>
 <div>
-<p>Spirit is a real dog, and this is a real photo of her. The movement is animated: the head, the ears, the blinking and the mouth. The tongue comes from a second photo, spot included. The voice isn’t hers. Emma, a computer voice from <a href="https://elevenlabs.io">elevenlabs.io</a>, reads the written lines, and a simpler computer voice reads the live ones.</p>
-<p>If you tap a question, you get words that were written before you got here. If you type your own, Claude, an AI, makes up her answer on the spot. Every answer says which kind it was. Your typed question goes to Claude to get that answer, so leave out anything private. This site doesn’t save it. Anthropic, which runs Claude, may keep it for 30 days.</p>
+<p>Spirit is a real dog, and this is a real photo of her. The movement is animated: the head, the ears, the blinking and the mouth. The tongue comes from a second photo, spot included. The voice isn’t hers. Emma, a computer voice from <a href="https://elevenlabs.io">elevenlabs.io</a>, reads the written lines. She reads the live ones too when she can, and a simpler computer voice fills in when she can’t.</p>
+<p>If you tap a question, you get words that were written before you got here. If you type your own, Claude, an AI, makes up her answer on the spot. Every answer says which kind it was. Your typed question goes to Claude to get that answer, so leave out anything private. This site doesn’t save it. Anthropic, which runs Claude, may keep it for 30 days. Spirit’s answer, not your question, goes to ElevenLabs to be read aloud, and they may keep a copy.</p>
 <p>None of it is advice. It’s a dog.</p>
 </div>
 </div></section>
 
 </main>
 
-<footer class="band" style="padding-block:34px"><div class="in"><p>Part of Bill Santry’s personal lab. Nothing here is for sale, and that includes the dog. Spirit’s recorded voice: Emma, made with <a href="https://elevenlabs.io">elevenlabs.io</a>.</p></div></footer>
+<footer class="band" style="padding-block:34px"><div class="in"><p>Part of Bill Santry’s personal lab. Nothing here is for sale, and that includes the dog. Spirit’s voice: Emma, made with <a href="https://elevenlabs.io">elevenlabs.io</a>.</p></div></footer>
 
 <script type="text/plain" id="frag">
 precision highp float;
@@ -446,9 +446,10 @@ const sentences = s => (s.match(/[^.!?]+[.!?]+[”"’')]*\s*|[^.!?]+$/g) || [s]
 
 /* ---------- 4. The voice ---------- */
 /* Spirit's voice is part of the page, so she doesn't depend on the phone or the browser having one.
-   The prophecies are recordings of Emma, an ElevenLabs voice. Typed answers are spoken by a small built-in
-   synthesizer tuned to sit near Emma, which loads the first time it's needed. Both play through the same
-   audio path as the sniff, and the mouth is driven by the sound itself. */
+   The prophecies are recordings of Emma, an ElevenLabs voice. On santry.ai the server sends Emma's reading along
+   with a typed answer. When it doesn't, a small built-in synthesizer tuned to sit near Emma speaks instead, and
+   that loads the first time it's needed. All of it plays through the same audio path as the sniff, and the mouth
+   is driven by the sound itself. */
 const RECORDED = JSON.parse($('recorded').textContent);
 let soundOn = true, run = 0, talk = null, ac = null, source = null;
 const now = () => performance.now();
@@ -477,11 +478,36 @@ function openness(pcm, rate) {
     return Math.min(1, Math.max(0, Math.min(1, hi / loud) ** .6 * (.7 * dip + .3 * v / hi) - .06) * 1.08);
   });
 }
+function decode(b64) {
+  const bin = atob(b64), u = new Uint8Array(bin.length); for (let k = 0; k < u.length; k++) u[k] = bin.charCodeAt(k);
+  return new Promise((ok, no) => { const p = ac.decodeAudioData(u.buffer, ok, no); p?.then?.(ok, no); });
+}
+// A reading that just arrived has no word times, so find where each sentence starts and ends from the pauses in it
+function sentenceTimes(pcm, rate, lines) {
+  const hop = rate / 100, n = Math.floor(pcm.length / hop), e = [];
+  for (let f = 0; f < n; f++) { let s = 0, c = 0; for (let i = f * hop | 0, end = (f + 1) * hop | 0; i < end; i++, c++) s += pcm[i] ** 2; e.push(Math.sqrt(s / c)); }
+  const quiet = [...e].sort((a, b) => a - b)[n * .9 | 0] * .06, first = e.findIndex(v => v > quiet), last = e.findLastIndex(v => v > quiet) + 1;
+  if (first < 0) throw 'silent';
+  const gaps = []; for (let f = first, a = -1; f < last; f++) { if (e[f] <= quiet) { if (a < 0) a = f; } else if (a >= 0) { if (f - a >= 8) gaps.push([a, f]); a = -1; } }
+  // Pick one pause per sentence end: long, and near where the spelling says it should fall
+  const total = lines.reduce((t, l) => t + l.track.length, 0); let sum = 0, best = [[0, []]];   // best[j]: highest score with the last cut at gap j - 1
+  for (const l of lines.slice(0, -1)) {
+    sum += l.track.length; const due = first + (last - first) * sum / total, next = [];
+    gaps.forEach((g, j) => { const from = best.filter((b, k) => b && k <= j).sort((a, b) => b[0] - a[0])[0]; if (from) next[j + 1] = [from[0] + Math.min(60, g[1] - g[0]) / 30 - Math.abs((g[0] + g[1]) / 2 - due) / 60, [...from[1], g]]; });
+    best = next;
+  }
+  const cuts = best.filter(Boolean).sort((a, b) => b[0] - a[0])[0]?.[1];
+  if (cuts) return lines.map((_, i) => [(i ? cuts[i - 1][1] : first) / 100, (cuts[i] ? cuts[i][0] : last) / 100]);
+  let at = first; return lines.map(l => { const from = at; at += (last - first) * l.track.length / total; return [from / 100, at / 100]; });   // she ran the sentences together
+}
+async function read(mp3, lines) {
+  const buffer = await decode(mp3), pcm = buffer.getChannelData(0), rate = buffer.sampleRate;
+  return { buffer, segs: sentenceTimes(pcm, rate, lines), open: openness(pcm, rate) };
+}
 const recorded = {};
 function recording(i) {   // i: -1 is the hello
   return recorded[i] ||= (async () => {
-    const r = RECORDED[i + 1], bin = atob(r.mp3), u = new Uint8Array(bin.length); for (let k = 0; k < u.length; k++) u[k] = bin.charCodeAt(k);
-    const buffer = await new Promise((ok, no) => { const p = ac.decodeAudioData(u.buffer, ok, no); p?.then?.(ok, no); });
+    const r = RECORDED[i + 1], buffer = await decode(r.mp3);
     return { buffer, segs: r.segs, words: r.words, open: openness(buffer.getChannelData(0), buffer.sampleRate) };
   })().catch(e => { delete recorded[i]; throw e; });
 }
@@ -527,7 +553,7 @@ function play(clip) {   // resolves when she's done
     }, 250);
   });
 }
-async function speak(text, i) {
+async function speak(text, i, mp3) {   // i: a written line. mp3: Emma reading a live answer
   stopTalking();
   const me = ++run, lines = sentences(text).map(s => ({ text: s, track: mouthTrack(s) })), mine = () => me === run;
   talk = { lines, i: -1, clip: null };
@@ -538,7 +564,8 @@ async function speak(text, i) {
     try {
       if (!await awake()) throw 'asleep';
       if (!mine()) return;
-      const ready = i === undefined ? spoken(lines.map(l => l.text)) : recording(i);
+      const builtIn = () => spoken(lines.map(l => l.text));
+      const ready = i !== undefined ? recording(i) : mp3 ? read(mp3, lines).catch(builtIn) : builtIn();
       const clip = await Promise.race([ready, wait(25000).then(() => { throw 'slow'; })]);
       if (!mine()) return;
       mood.sniffing = false;
@@ -706,7 +733,7 @@ async function askLive(question, signal) {
     const sample = await sampleReady; if (!sample) throw { code: 'off' };
     return sample.json(persona + '\n\nA visitor asks Spirit:\n' + JSON.stringify(question), { cache: false, signal });
   }
-  const r = await fetch('/api/spirit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question }), signal }).catch(() => { throw { code: 'off' }; });
+  const r = await fetch('/api/spirit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, sound: soundOn && !!ACtx }), signal }).catch(() => { throw { code: 'off' }; });
   const d = await r.json().catch(() => ({ error: 'off' }));
   if (!r.ok) throw { code: d.error }; return d;
 }
@@ -732,7 +759,7 @@ async function ask(q) {
     const text = String(d?.text ?? '').replace(/\s*\u2014\s*/g, ', ').trim(); if (!text) throw { code: 'empty' };
     clearBusy(); $('q').value = '';
     if (d.kind === true) return beKind(text, q);
-    show(q, 'live'); mood.brow = 1; const talking = speak(text); mood.sniffing = soundOn; await talking; mood.brow = 0;
+    show(q, 'live'); mood.brow = 1; const talking = speak(text, undefined, d.audio); mood.sniffing = soundOn; await talking; mood.brow = 0;
   } catch (e) {
     if (busy !== ctl) return;
     clearBusy(); $('asked').textContent = q; $('said').textContent = '';
@@ -762,7 +789,7 @@ self.claude?.hot?.snapshot?.(() => ({ q: $('q').value }));
 self.claude?.hot?.ready?.(d => { if (d?.q && !$('q').value) $('q').value = d.q; });
 
 Promise.all(PICTURES.map(i => $(i).decode())).then(startFace).catch(() => { $('face').hidden = true; note("This browser can't move Spirit's mouth, but the prophecies still play."); });
-if (typeof module !== 'undefined') module.exports = { LINES, mouthTrack, shapeAt, sentences, actStops, KIND, face, pose, prophesy, ask, speak, getTalk: () => talk, openness, mood, aim };
+if (typeof module !== 'undefined') module.exports = { LINES, HELLO, sentenceTimes, mouthTrack, shapeAt, sentences, actStops, KIND, face, pose, prophesy, ask, speak, getTalk: () => talk, openness, mood, aim };
 }
 </script>
 </body>
