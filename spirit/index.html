@@ -48,7 +48,18 @@ h1{font:italic 300 clamp(38px,5vw,60px)/1.05 var(--serif);letter-spacing:-.02em;
 #answer.kind #said{font:400 18px/1.6 var(--sans);letter-spacing:0;color:var(--ink)}
 #form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:14px}
 #form label{grid-column:1/-1;font:500 clamp(22px,2vw,27px)/1.2 var(--serif)}
-#q{font:400 17px var(--sans);height:50px;padding:0 14px;color:var(--ink);background:var(--sheet);border:1px solid #8d8171;border-radius:8px}
+#field{position:relative}
+#print{position:absolute;inset:0;width:100%;height:50px;background:var(--sheet);border:1px solid var(--red);border-radius:8px}
+#q{width:100%;font:400 17px var(--sans);height:50px;padding:0 14px;color:var(--ink);background:var(--sheet);border:1px solid #8d8171;border-radius:8px}
+#mic{grid-column:1/-1;justify-self:start;display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0;border:0;background:none;font-size:16px}
+#mic svg{width:22px;height:22px;flex:none}
+#mic i{position:relative;width:44px;height:26px;border-radius:13px;background:#8d8171;transition:background .15s}
+#mic i::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s}
+#mic[aria-checked=true]{color:var(--red)}
+#mic[aria-checked=true] i{background:var(--red)}
+#mic[aria-checked=true] i::after{transform:translateX(18px)}
+#heard{grid-column:1/-1;font-size:15px;color:var(--soft)}
+#heard:empty{display:none}
 #ask{height:50px;padding:0 20px;border:0;border-radius:8px;background:var(--red);color:#fff}
 #ask:disabled{background:#8d4a45}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
@@ -105,10 +116,11 @@ header img{height:23px}header .in{height:52px}
 </div>
 <form id="form">
 <label for="q">Ask Spirit a question about the future</label>
-<input id="q" maxlength="240" autocomplete="off" enterkeyhint="send" placeholder="What will my house be like in ten years?">
+<div id="field"><input id="q" maxlength="240" autocomplete="off" enterkeyhint="send" placeholder="What will my house be like in ten years?"><canvas id="print" hidden aria-hidden="true"></canvas></div>
 <button id="ask">Ask Spirit</button>
+<button type="button" id="mic" role="switch" aria-checked="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5v3M8.5 21.5h7"/></svg>Use voice to text<i></i></button>
+<p id="heard" role="status"></p>
 </form>
-<div class="row"><button type="button" id="mic" hidden>Say it out loud</button></div>
 <div class="row" id="chips" role="group" aria-label="Suggested questions"></div>
 </div>
 </div></section>
@@ -118,7 +130,7 @@ header img{height:23px}header .in{height:52px}
 <div>
 <p>Spirit is a real dog, and this is a real photo of her. The movement is animated: the head, the ears, the blinking and the mouth. The tongue comes from a second photo, spot included. The Milk-Bone story is made up. As far as I know, she can’t tell the future.</p>
 <p>Claude, an AI, writes every answer when you ask, and that includes the suggested questions. Ask the same thing twice and you’ll get two different answers. The voice isn’t hers either. It’s a computer voice made up for her on <a href="https://elevenlabs.io">elevenlabs.io</a>. A simpler one fills in when that one can’t.</p>
-<p>Your question goes to Claude to get that answer, so leave out anything private. This site doesn’t save it. Anthropic, which runs Claude, may keep it for 30 days. Spirit’s answer, not your question, goes to ElevenLabs to be read aloud, and they may keep a copy.</p>
+<p>Your question goes to Claude to get that answer, so leave out anything private. This site doesn’t save it. Anthropic, which runs Claude, may keep it for 30 days. Spirit’s answer, not your question, goes to ElevenLabs to be read aloud. If you use voice to text, your recording goes to ElevenLabs to be written down. They may keep a copy of both.</p>
 <p>There’s one exception to all this. If a question sounds like someone may be in danger, you get a plain message with a number to call, written ahead of time.</p>
 <p>None of it is advice. It’s a dog.</p>
 </div>
@@ -678,7 +690,7 @@ const TROUBLE = {
   refused: "Spirit won't answer that one. Try something else.",
 };
 async function ask(q) {
-  clearBusy(); stopTalking(); wake(); if (soundOn && persona) loadEngine().catch(() => {});
+  ears.cancel?.(); hear(''); clearBusy(); stopTalking(); wake(); if (soundOn && persona) loadEngine().catch(() => {});
   const stop = actStops(q); if (stop) return beKind(KIND[stop], q);
   const ctl = busy = new AbortController(); show(q, ''); $('said').textContent = 'Spirit is having a look.'; toFace();
   $('ask').disabled = true; $('ask').textContent = 'Looking';
@@ -703,21 +715,104 @@ $('form').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); i
 $('stop').onclick = () => { stopTalking(); mood.brow = 0; };
 $('sound').onclick = () => { soundOn = !soundOn; $('sound').textContent = soundOn ? 'Sound is on' : 'Sound is off'; $('sound').setAttribute('aria-pressed', soundOn); if (!soundOn) stopTalking(); };
 $('q').addEventListener('focus', () => { mood.listening = !talk; if (soundOn && persona) loadEngine().catch(() => {}); });
-$('q').addEventListener('blur', () => { if (!busy) mood.listening = false; });
-// Talking to Spirit out loud, where the browser offers it
-self.claude?.use?.('dictation').then(d => {
-  if (!d) return; const b = $('mic'); b.hidden = false; let on = false, base = '';
-  d.onPartial(({ text }) => { $('q').value = (base + ' ' + text).trim().slice(0, 240); });
-  d.onFinal(({ text }) => { base = (base + ' ' + text).trim(); $('q').value = base.slice(0, 240); });
-  d.onState(({ state }) => { on = state === 'listening'; b.textContent = on ? 'Done talking' : 'Say it out loud'; });
-  b.onclick = () => { if (on) return void d.stop(); stopTalking(); base = ''; d.start().catch(e => { if (e?.code === 'not_granted') b.hidden = true; }); };
-}).catch(() => {});
+$('q').addEventListener('blur', () => { if (!busy && !ears.on) mood.listening = false; });
+
+/* ---------- 7. Voice to text ---------- */
+/* On santry.ai the page records up to 15 seconds, the server has ElevenLabs write it down, and the words land in the box.
+   In the private preview Claude's own dictation does it. Either way the visitor still presses Ask Spirit. */
+const ears = { on: false, stop: null, cancel: null };
+const MIC = {
+  blocked: "Your browser is blocking the microphone. Allow it for this page, or type your question.",
+  quiet: "Spirit didn't hear anything. Try again a little closer to the microphone.",
+  failed: "Voice to text isn't working right now. Please type your question.",
+  limit: "That's all the voice to text for today. You can still type your question.",
+};
+const hear = s => { $('heard').textContent = s; };
+function earState(on, text = '') {
+  ears.on = on; $('mic').setAttribute('aria-checked', on); $('print').hidden = !on; hear(text);
+  mood.listening = on; if (on) drawPrint();
+}
+// The voiceprint: how loud it's been over the last few seconds, newest at the right
+let levels = [], loudness = () => 0;
+function drawPrint() {
+  const c = $('print'), x = c.getContext('2d'); if (!x) return;
+  const r = devicePixelRatio || 1, W = c.width = c.clientWidth * r, H = c.height = 50 * r, step = 5 * r, n = Math.ceil(W / step); levels = Array(n).fill(0);
+  let last = 0; (function tick(t) {
+    if (!ears.on) return;
+    if (t - last > 45) {
+      last = t; levels.push(loudness()); levels.shift(); x.clearRect(0, 0, W, H); x.fillStyle = '#c62828';
+      levels.forEach((v, i) => { const h = Math.max(2 * r, v * H * .8); x.fillRect(i * step, (H - h) / 2, 3 * r, h); });
+    }
+    requestAnimationFrame(tick);
+  })(0);
+}
+const put = text => { $('q').value = text.trim().slice(0, 240); };
+
+const TAP = "registerProcessor('tap',class extends AudioWorkletProcessor{process(i){const c=i[0][0];if(c)this.port.postMessage(c.slice());return true}})";
+// Down to 16,000 samples a second, 16 bits, which is what the server takes. Each new sample is the average of the old ones it covers.
+function to16k(chunks, rate) {
+  const all = new Float32Array(chunks.reduce((n, c) => n + c.length, 0)); let at = 0; for (const c of chunks) { all.set(c, at); at += c.length; }
+  const k = rate / 16000, out = new DataView(new ArrayBuffer(2 * Math.floor(all.length / k)));
+  for (let i = 0; i < out.byteLength / 2; i++) { let s = 0, n = 0; for (let j = Math.floor(i * k); j < Math.max(Math.floor(i * k) + 1, Math.floor((i + 1) * k)); j++, n++) s += all[j]; out.setInt16(2 * i, Math.max(-1, Math.min(1, s / n)) * 32767, true); }
+  return out.buffer;
+}
+async function listenHere() {
+  const AC = ac || new ACtx(); let stream, done = false, sent = false; const chunks = []; ears.cancel = () => { done = sent = true; close(); };
+  const close = () => { stream?.getTracks().forEach(t => t.stop()); loudness = () => 0; ears.stop = ears.cancel = null; if (ears.on) earState(false); };
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { if (!done) { close(); hear(/NotAllowed|Security/.test(e?.name) ? MIC.blocked : MIC.failed); } return; }
+  if (done) return void stream.getTracks().forEach(t => t.stop());
+  try {
+    if (!AC.tapped) { const u = URL.createObjectURL(new Blob([TAP], { type: 'text/javascript' })); await AC.audioWorklet.addModule(u); AC.tapped = true; }
+    if (AC.state !== 'running') await AC.resume();
+    if (done) return;
+    const from = AC.createMediaStreamSource(stream), tap = new AudioWorkletNode(AC, 'tap', { numberOfOutputs: 1 }), mute = AC.createGain(); mute.gain.value = 0;
+    let level = 0, floor = .01, total = 0, voiced = 0, quietFor = 0;
+    hear("Listening. Ask your question, then pause."); loudness = () => level;
+    const finish = async () => {
+      if (done) return; done = true; from.disconnect(); tap.disconnect(); stream.getTracks().forEach(t => t.stop()); loudness = () => 0;
+      if (voiced < .15) { close(); return hear(MIC.quiet); }
+      hear('Writing that down.');
+      try {
+        const r = await fetch('/api/spirit-listen', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: to16k(chunks, AC.sampleRate), signal: AbortSignal.timeout(20000) }), d = await r.json();
+        if (sent) return; close();
+        if (!r.ok) return hear(/limit/.test(d.error) ? MIC.limit : MIC.failed);
+        if (!d.text) return hear(MIC.quiet);
+        put(d.text); $('ask').focus();
+      } catch { if (!sent) { close(); hear(MIC.failed); } }
+    };
+    ears.stop = finish;
+    tap.port.onmessage = ({ data }) => {
+      if (done) return; chunks.push(data); let s = 0; for (const v of data) s += v * v; const rms = Math.sqrt(s / data.length), sec = data.length / AC.sampleRate;
+      floor = Math.min(.03, rms < floor ? rms * .2 + floor * .8 : floor * (1 + sec * .25)); level += (Math.min(1, rms * 7) - level) * .25; total += sec;
+      if (rms > Math.max(.012, floor * 3)) { voiced += sec; quietFor = 0; } else quietFor += sec;
+      if (total > 14.8 || (voiced > .25 && quietFor > 1.6) || (voiced < .15 && total > 8)) finish();
+    };
+    from.connect(tap).connect(mute).connect(AC.destination);
+  } catch { if (!done) { done = true; close(); hear(MIC.failed); } }
+}
+function listenPreview(d) {
+  let base = '', heardAt = 0, over = false; const off = [], end = text => { if (over) return; over = true; clearInterval(watch); off.forEach(f => f()); loudness = () => 0; ears.stop = ears.cancel = null; earState(false, text); };
+  loudness = () => now() - heardAt < 500 ? .25 + .6 * Math.abs(Math.sin(now() / 90) * Math.sin(now() / 37)) : .04;
+  off.push(d.onPartial(({ text }) => { if (text) { heardAt = now(); put(base + ' ' + text); } }), d.onFinal(({ text }) => { heardAt = now(); base += text; put(base); }));
+  const watch = setInterval(() => { if (heardAt && now() - heardAt > 2200) ears.stop?.(); }, 200);
+  ears.cancel = () => { d.stop().catch(() => {}); end(''); };
+  ears.stop = () => { ears.stop = null; clearInterval(watch); hear('Writing that down.'); d.stop().catch(() => {}).then(() => end(base ? '' : MIC.quiet)); };
+  off.push(d.onState(({ state, reason }) => { if (state === 'listening') hear("Listening. Ask your question, then pause."); else if (state === 'idle' && ears.stop) end(base || reason === 'viewer_stopped' ? '' : MIC.failed); }));
+  d.start().catch(e => { end(e?.code === 'not_granted' ? MIC.blocked : ['dismissed', 'stopped'].includes(e?.code) ? '' : MIC.failed); if (e?.code === 'unavailable') $('mic').hidden = true; });
+}
+function offerVoice(start) {
+  $('mic').hidden = false;
+  $('mic').onclick = () => { if (ears.on) return ears.stop ? ears.stop() : ears.cancel?.(); clearBusy(); stopTalking(); earState(true, 'Asking your browser for the microphone.'); start(); };
+}
+if (self.claude?.use) claude.use('dictation').then(d => { if (d) offerVoice(() => listenPreview(d)); }).catch(() => {});
+else if (navigator.mediaDevices?.getUserMedia && ACtx && self.AudioWorkletNode) offerVoice(listenHere);
 // Keep a half-typed question if the page updates
 self.claude?.hot?.snapshot?.(() => ({ q: $('q').value }));
 self.claude?.hot?.ready?.(d => { if (d?.q && !$('q').value) $('q').value = d.q; });
 
 Promise.all(PICTURES.map(i => $(i).decode())).then(startFace).catch(() => { $('face').hidden = true; note("This browser can't move Spirit's mouth, but she can still answer you."); });
-if (typeof module !== 'undefined') module.exports = { TRY, sentenceTimes, mouthTrack, shapeAt, sentences, actStops, KIND, face, pose, ask, speak, getTalk: () => talk, openness, mood, aim };
+if (typeof module !== 'undefined') module.exports = { TRY, sentenceTimes, mouthTrack, shapeAt, sentences, actStops, KIND, to16k, ears, MIC, face, pose, ask, speak, getTalk: () => talk, openness, mood, aim };
 }
 </script>
 </body>
