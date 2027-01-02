@@ -80,6 +80,7 @@ h1{font:italic 300 clamp(38px,5vw,60px)/1.05 var(--serif);letter-spacing:-.02em;
 #mic[aria-checked=true] i::after{transform:translateX(18px)}
 #heard{grid-column:1/-1;font-size:15px;color:var(--soft)}
 #heard:empty{display:none}
+#left{grid-column:1/-1;font-size:15px;color:var(--soft)}
 #ask{height:50px;padding:0 20px;border:0;border-radius:8px;background:var(--red);color:#fff}
 #ask:disabled{background:#8d4a45}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
@@ -150,6 +151,7 @@ nav a{font-size:13px}
 <button id="ask">Ask Spirit</button>
 <button type="button" id="mic" role="switch" aria-checked="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5v3M8.5 21.5h7"/></svg>Use voice to text<i></i></button>
 <p id="heard" role="status"></p>
+<p id="left">Up to 20 questions a day on one internet connection.</p>
 </form>
 <div class="row" id="chips" role="group" aria-label="Suggested questions"></div>
 </div>
@@ -175,7 +177,7 @@ precision highp float;
 varying vec2 uv;
 // dog: Spirit cut out of the photo. room: what was behind her. mask: r her outline, g and b her ears, looser toward the tips.
 uniform sampler2D dog, room, mask, tongue;
-uniform float open_, round_, blinkL, blinkR, browL, browR, gaze, sniff, breath, roll, yaw, pitch, earL, earR;
+uniform float open_, round_, blinkL, blinkR, browL, browR, gaze, eyes, sniff, breath, roll, yaw, pitch, earL, earR;
 const vec2 S = vec2(960., 1200.);
 
 float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -242,7 +244,8 @@ void main(){
   q.y += 11.*browL*gauss(q - vec2(436., 372.), vec2(70., 46.)) + 12.*browR*gauss(q - vec2(696., 348.), vec2(72., 46.));
   q = lid(q, vec2(441., 446.), vec2(50., 42.), blinkL);
   q = lid(q, vec2(698., 422.), vec2(50., 42.), blinkR);
-  q.x += 4.5*gaze*(gauss(q - vec2(440., 440.), vec2(25.)) + gauss(q - vec2(694., 412.), vec2(25.)));
+  float iris = gauss(q - vec2(440., 440.), vec2(25.)) + gauss(q - vec2(694., 412.), vec2(25.));
+  q += vec2(4.5*gaze, 13.*eyes)*iris;   // eyes: 1 is looking up
   q.y += sniff*5.*gauss(q - vec2(610., 745.), vec2(95., 75.));
   q.x += sniff*3.*sin((q.x - 610.)/45.)*gauss(q - vec2(610., 760.), vec2(85., 50.));
   vec3 col = texture2D(dog, q/S).rgb;
@@ -438,7 +441,7 @@ const sentences = s => (s.match(/[^.!?]+[.!?]+[”"’')]*\s*|[^.!?]+$/g) || [s]
 
 /* ---------- 4. The voice ---------- */
 /* Spirit's voice is part of the page, so she doesn't depend on the phone or the browser having one.
-   On santry.ai the server sends each answer with a reading in the voice designed for her on ElevenLabs. When it can't,
+   On santry.ai the words come first, then a reading in the voice designed for her on ElevenLabs, played as it arrives. When it can't,
    a small built-in synthesizer tuned to sit near it speaks instead, and that loads the first time it's needed. Both play
    through the same audio path as the sniff, and the mouth is driven by the sound itself. */
 let soundOn = true, run = 0, talk = null, ac = null, source = null;
@@ -468,10 +471,6 @@ function openness(pcm, rate) {
     return Math.min(1, Math.max(0, Math.min(1, hi / loud) ** .6 * (.7 * dip + .3 * v / hi) - .06) * 1.08);
   });
 }
-function decode(b64) {
-  const bin = atob(b64), u = new Uint8Array(bin.length); for (let k = 0; k < u.length; k++) u[k] = bin.charCodeAt(k);
-  return new Promise((ok, no) => { const p = ac.decodeAudioData(u.buffer, ok, no); p?.then?.(ok, no); });
-}
 // A reading that just arrived has no word times, so find where each sentence starts and ends from the pauses in it
 function sentenceTimes(pcm, rate, lines) {
   const hop = rate / 100, n = Math.floor(pcm.length / hop), e = [];
@@ -490,11 +489,6 @@ function sentenceTimes(pcm, rate, lines) {
   if (cuts) return lines.map((_, i) => [(i ? cuts[i - 1][1] : first) / 100, (cuts[i] ? cuts[i][0] : last) / 100]);
   let at = first; return lines.map(l => { const from = at; at += (last - first) * l.track.length / total; return [from / 100, at / 100]; });   // she ran the sentences together
 }
-async function read(mp3, lines) {
-  const buffer = await decode(mp3), pcm = buffer.getChannelData(0), rate = buffer.sampleRate;
-  return { buffer, segs: sentenceTimes(pcm, rate, lines), open: openness(pcm, rate) };
-}
-
 // The synthesizer, for when her own voice can't read an answer. It runs in a worker so Spirit doesn't freeze while she thinks.
 let engine = null;
 async function unpack(b64) {
@@ -536,7 +530,43 @@ function play(clip) {   // resolves when she's done
     }, 250);
   });
 }
-async function speak(text, mp3) {   // mp3: her own voice reading this answer
+const SPELL = .068, HZ = 24000;   // seconds her voice takes for one step of the spelling, about, and samples a second
+// Plays her voice while it's still being made. more() gives the next bytes, or nothing when that was all.
+// Resolves true once she's done, false if the phone holds the sound back. Throws if there was nothing to play.
+async function playLive(more, lines, started, gone) {
+  let odd = null, pcm = new Float32Array(0), sent = 0, next = 0;
+  const nodes = [], g = ac.createGain(); g.connect(ac.destination);
+  source = { stop() { for (const s of nodes) { s.onended = null; try { s.stop(); } catch {} } } };
+  let sum = .12; const guess = lines.map(l => [sum, sum += l.track.length * SPELL]);
+  const clip = { segs: guess, open: [] };
+  const add = bytes => {
+    if (odd !== null) { const b = new Uint8Array(bytes.length + 1); b[0] = odd; b.set(bytes, 1); bytes = b; odd = null; }
+    if (bytes.length % 2) { odd = bytes[bytes.length - 1]; bytes = bytes.slice(0, -1); }
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), x = new Float32Array(bytes.length / 2);
+    for (let k = 0; k < x.length; k++) x[k] = v.getInt16(k * 2, true) / 32768;
+    const b = new Float32Array(pcm.length + x.length); b.set(pcm); b.set(x, pcm.length); pcm = b;
+  };
+  const push = end => {
+    if (!sent) { started(); talk.clip = clip; talk.at = next = ac.currentTime + .08; talk.lag = Math.min(.3, ac.outputLatency || ac.baseLatency || 0); }
+    const late = ac.currentTime + .02 - next; if (late > 0) { next += late; talk.at += late; }   // the line went quiet for a moment, so her mouth waits too
+    const s = ac.createBufferSource(), b = ac.createBuffer(1, end - sent, HZ); b.getChannelData(0).set(pcm.subarray(sent, end));
+    s.buffer = b; s.connect(g); s.start(next); nodes.push(s); next += (end - sent) / HZ; sent = end;
+    clip.open = openness(pcm, HZ);
+  };
+  // Joins go where it's quietest, so nobody hears them
+  const quietest = () => { const w = HZ / 200, from = Math.max(sent + w, pcm.length - HZ * .25 | 0); let at = pcm.length, low = 1e9; for (let k = from; k + w <= pcm.length; k += w) { let e = 0; for (let n = k; n < k + w; n++) e += Math.abs(pcm[n]); if (e < low) { low = e; at = k + (w >> 1); } } return at; };
+  try {
+    for (let bytes; (bytes = await more()); ) { if (gone()) { more.cancel?.(); return true; } add(bytes); if (pcm.length - sent > HZ * (sent ? .5 : .7)) push(quietest()); }
+  } catch (e) { if (!sent) throw e; }   // it broke off halfway: say what there is
+  if (gone()) return true;
+  if (pcm.length < HZ * .3) throw 'silent';
+  if (pcm.length > sent) push(pcm.length);
+  try { clip.segs = sentenceTimes(pcm, HZ, lines); } catch {}
+  const from = ac.currentTime, t = now(), left = next - from;
+  while (!gone() && ac.currentTime < next + .05) { await wait(80); if (now() - t > 1500 && ac.currentTime - from < .1) { source?.stop(); return false; } if (now() - t > (left + 4) * 1000) break; }
+  return true;
+}
+async function speak(text, more) {   // more: her own voice reading this answer, as it arrives
   stopTalking();
   const me = ++run, lines = sentences(text).map(s => ({ text: s, track: mouthTrack(s) })), mine = () => me === run;
   talk = { lines, i: -1, clip: null };
@@ -547,12 +577,22 @@ async function speak(text, mp3) {   // mp3: her own voice reading this answer
     try {
       if (!await awake()) throw 'asleep';
       if (!mine()) return;
-      const builtIn = () => spoken(lines.map(l => l.text));
-      const ready = mp3 ? read(mp3, lines).catch(builtIn) : builtIn();
-      const clip = await Promise.race([ready, wait(25000).then(() => { throw 'slow'; })]);
-      if (!mine()) return;
-      mood.sniffing = false;
-      if (!await play(clip)) throw 'asleep';
+      const started = () => { mood.sniffing = false; };
+      let heard = false, late = false, done = null;
+      if (more) {
+        // Her own voice has 12 seconds to start. After that, or if it can't, the built-in one reads the answer.
+        const begun = new Promise(ok => { done = playLive(more, lines, () => { heard = true; started(); ok(); }, () => late || !mine()).then(v => { ok(); return v; }, e => { ok(); if (heard) throw e; return null; }); });
+        await Promise.race([begun, wait(12000)]);
+        if (!mine()) return;
+        if (!heard) { late = true; done = null; }
+      }
+      if (done) { if (await done === false) throw 'asleep'; }
+      else {
+        const clip = await Promise.race([spoken(lines.map(l => l.text)), wait(25000).then(() => { throw 'slow'; })]);
+        if (!mine()) return;
+        started();
+        if (!await play(clip)) throw 'asleep';
+      }
     } catch (e) { if (mine()) trouble = e === 'asleep' ? 'asleep' : 'voice'; }
     if (!mine()) return;
   }
@@ -584,8 +624,8 @@ function sniffSound() {
 }
 
 /* ---------- 5. The face, and how she holds herself ---------- */
-const face = { open_:0, round_:0, blinkL:0, blinkR:0, browL:0, browR:0, gaze:0, sniff:0, breath:0, roll:0, yaw:0, pitch:0, earL:0, earR:0 };
-const mood = { brow: 0, sniffing: false, listening: false };
+const face = { open_:0, round_:0, blinkL:0, blinkR:0, browL:0, browR:0, gaze:0, eyes:0, sniff:0, breath:0, roll:0, yaw:0, pitch:0, earL:0, earR:0 };
+const mood = { brow: 0, sniffing: false, listening: false, thinking: false };
 const speed = { roll:0, yaw:0, pitch:0, earL:0, earR:0 }, aim = { roll:0, yaw:0, pitch:0, until:2500 }, twitch = { ear:'earL', at:-1e4, next:5000 };
 let nextBlink = 2200, blinkAt = -1e4, wordOn = -1, seen = true, voice = 0;
 const some = (a, b) => a + Math.random() * (b - a), pick = a => a[Math.random() * a.length | 0];
@@ -618,14 +658,18 @@ function pose(t, dt) {
     markWord(talk.i, l.track.words.findLastIndex(w => w.t <= beat));
   }
   ease('open_', open, 32); ease('round_', round, 16);
-  ease('browR', mood.listening ? .8 : mood.brow, 6); ease('browL', mood.listening ? .5 : mood.brow * -.35, 6);
+  ease('browR', mood.thinking ? 1.4 : mood.listening ? .8 : mood.brow, 6); ease('browL', mood.thinking ? 1.1 : mood.listening ? .5 : mood.brow * -.35, 6);
+  ease('eyes', mood.thinking ? 1 : 0, 9);   // she looks up while she works it out
   if (calm) return;   // the visitor asked for less motion, so only the mouth moves
   if (t > nextBlink) { blinkAt = t; nextBlink = t + (Math.random() < .15 ? 330 : some(2400, 6200)); }
   const b = (t - blinkAt) / 230; face.blinkL = face.blinkR = b > 0 && b < 1 ? Math.sin(Math.PI * b) : 0;
   const lungs = (t / 3700) % 1; face.breath = lungs < .4 ? -Math.cos(Math.PI * lungs / .4) : Math.cos(Math.PI * (lungs - .4) / .6);
   ease('sniff', mood.sniffing ? Math.max(0, Math.sin(t / 55)) : 0, 40);
   // head
-  if (mood.listening) Object.assign(aim, { roll: .075, yaw: .15, pitch: -.15, until: t + 500 });
+  if (mood.thinking) {   // nose up and head over to one side, then the other, until the answer comes
+    if (!aim.thinking || t > aim.until) { const side = aim.thinking ? -aim.thinking : pick([-1, 1]); Object.assign(aim, { thinking: side, roll: side * some(.09, .11), yaw: side * some(.8, 1), pitch: some(-2.3, -1.9), until: t + some(1900, 2700) }); }
+  } else if (aim.thinking) { aim.thinking = 0; hold(t); }
+  else if (mood.listening) Object.assign(aim, { roll: .075, yaw: .15, pitch: -.15, until: t + 500 });
   else if (t > aim.until || (talk && aim.until > t + 2200)) hold(t);
   voice += (open - voice) * (1 - Math.exp(-dt * 7));
   const w = talk ? 5 : 6.5;
@@ -636,7 +680,7 @@ function pose(t, dt) {
   ease('gaze', Math.max(-1, Math.min(1, (aim.yaw - face.yaw) * 1.3 + aim.yaw * .45)), 18);
   // ears
   if (t > twitch.next) { twitch.ear = pick(['earL', 'earR']); twitch.at = t; twitch.next = t + some(5000, 13000); }
-  const flick = (t - twitch.at) / 260, pull = flick > 0 && flick < 1 ? Math.sin(Math.PI * flick) * 1.1 : 0, swing = Math.max(-.9, Math.min(.9, speed.roll * 3.2 + speed.yaw * .12)), perk = mood.listening ? .35 : 0;
+  const flick = (t - twitch.at) / 260, pull = flick > 0 && flick < 1 ? Math.sin(Math.PI * flick) * 1.1 : 0, swing = Math.max(-.9, Math.min(.9, speed.roll * 3.2 + speed.yaw * .12)), perk = mood.thinking ? .5 : mood.listening ? .35 : 0;
   dangle('earL', Math.max(-.95, Math.min(.95, swing + perk + (twitch.ear === 'earL' ? pull : 0))), dt); dangle('earR', Math.max(-.95, Math.min(.95, -swing + perk + (twitch.ear === 'earR' ? pull : 0))), dt);
 }
 const PICTURES = ['dog', 'room', 'mask', 'tongue'];
@@ -691,7 +735,7 @@ function buttonState(talking) { $('stop').hidden = !talking; }
 function toFace() { if ($('stage').getBoundingClientRect().top < -80) $('stage').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' }); }
 
 let busy = null;
-function clearBusy() { busy?.abort(); busy = null; mood.sniffing = mood.listening = false; $('ask').disabled = false; $('ask').textContent = 'Ask Spirit'; }
+function clearBusy() { busy?.abort(); busy = null; mood.sniffing = mood.listening = mood.thinking = false; $('ask').disabled = false; $('ask').textContent = 'Ask Spirit'; }
 function beKind(text, q) {
   clearBusy(); stopTalking(); mood.brow = 0; show(q, 'kind'); $('said').textContent = text;
 }
@@ -699,39 +743,69 @@ function beKind(text, q) {
 /* Every question, typed or tapped, goes to Claude. In this private preview that's through the viewer's own Claude
    account. On santry.ai it's /api/spirit, which holds the key. */
 const persona = $('persona')?.textContent.trim();   // only in the private preview; on santry.ai the server has it
+const startingPoint = () => $('angles').textContent.trim().split('\n').map(l => { const [n, t] = l.split(': '), a = t.split(' | '); return n + ': ' + a[Math.random() * a.length | 0]; }).join('\n');   // the server picks its own
 const sampleReady = self.claude?.use ? self.claude.use('sample').catch(() => null) : null;
 async function askLive(question, signal) {
   if (sampleReady) {
     const sample = await sampleReady; if (!sample) throw { code: 'off' };
-    return sample.json(persona + '\n\nA visitor asks Spirit:\n' + JSON.stringify(question), { cache: false, signal });
+    return sample.json(persona + '\n\nA visitor asks Spirit:\n' + JSON.stringify(question) + '\n\nStarting point for this one:\n' + startingPoint(), { cache: false, signal });
   }
-  const r = await fetch('/api/spirit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, sound: soundOn && !!ACtx }), signal }).catch(() => { throw { code: 'off' }; });
+  const r = await fetch('/api/spirit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, sound: soundOn && !!ACtx, stream: true }), signal }).catch(() => { throw { code: 'off' }; });
+  if (r.ok && /octet-stream/.test(r.headers.get('content-type'))) return wordsThenVoice(r.body.getReader());
   const d = await r.json().catch(() => ({ error: 'off' }));
+  if (d.left) showLeft(d.left);
   if (!r.ok) throw { code: d.error }; return d;
+}
+// The reply is a line with her words, a line saying whether her voice follows, and then the sound
+async function wordsThenVoice(reader) {
+  let held = new Uint8Array(0);
+  const more = async () => { if (held.length) { const b = held; held = new Uint8Array(0); return b; } for (;;) { const { done, value } = await reader.read(); if (done) return null; if (value.length) return value; } };
+  more.cancel = () => reader.cancel().catch(() => {});
+  const line = async () => {
+    let all = new Uint8Array(0);
+    for (let b; (b = await more()); ) { const k = b.indexOf(10), sum = new Uint8Array(all.length + (k < 0 ? b.length : k)); sum.set(all); sum.set(k < 0 ? b : b.subarray(0, k), all.length); all = sum; if (k >= 0) { held = b.slice(k + 1); break; } }
+    return JSON.parse(new TextDecoder().decode(all));
+  };
+  const d = await line(); if (d.left) showLeft(d.left);
+  let told = false;
+  const sound = async () => { if (!told) { told = true; if ((await line()).voice !== 'pcm_24000') throw 'no voice'; } return more(); };
+  sound.cancel = more.cancel;
+  return { ...d, sound };
+}
+// How many questions are left today, next to the question box. The server counts by internet address, and everyone shares a
+// second, larger count, so this never promises a number that the other count could cut short.
+function showLeft({ you, all }, each = 20) {
+  const n = Math.min(you, all), at = new Date(); at.setUTCHours(24, 0, 0, 0);
+  const again = `She starts again at ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/:00(?=\D|$)/, '')}.`;
+  $('left').textContent = !all ? `Spirit has answered all the questions she takes in a day. ${again}` : !you ? `That’s all the questions for today on this internet connection. ${again}`
+    : you >= each && all >= you ? `Up to ${each} questions a day on one internet connection.`
+    : `${n} question${n === 1 ? '' : 's'} left today ${all < you ? 'for everyone here' : 'on this internet connection'}.`;
 }
 const TROUBLE = {
   off: "Spirit isn't taking questions right now. Try again later.",
   not_granted: "Spirit needs your OK to use Claude, and that was declined.",
-  visitor_limit: "That's all the questions Spirit takes from one person in a day. Come back tomorrow.",
-  day_limit: "Spirit has told enough of the future for one day. She's back tomorrow.",
+  visitor_limit: "Spirit has told you enough of the future for one day.",
+  day_limit: "Spirit has told everyone enough of the future for one day.",
   rate_limited: "Too many questions at once. Give it a minute and ask again.",
   asleep: "Your phone or browser is holding back the sound. Turn the volume up, then tap again.",
   voice: "Spirit's voice didn't load, so you're only seeing the words. Check your connection and ask again.",
   refused: "Spirit won't answer that one. Try something else.",
 };
+let tried = 0;
 async function ask(q) {
   ears.cancel?.(); hear(''); clearBusy(); stopTalking(); wake(); if (soundOn && persona) loadEngine().catch(() => {});
   const stop = actStops(q); if (stop) return beKind(KIND[stop], q);
-  const ctl = busy = new AbortController(); show(q, ''); $('said').textContent = 'Spirit is having a look.'; toFace();
-  $('ask').disabled = true; $('ask').textContent = 'Looking';
-  mood.sniffing = mood.listening = true; sniffSound(); setTimeout(() => { if (busy === ctl) mood.sniffing = false; }, 700);
+  const ctl = busy = new AbortController(); show(q, ''); $('said').textContent = 'Spirit is thinking.'; toFace();
+  $('ask').disabled = true; $('ask').textContent = 'Thinking';
+  mood.thinking = mood.sniffing = true; sniffSound(); setTimeout(() => { if (busy === ctl) mood.sniffing = false; }, 700);
   try {
     const d = await askLive(q, ctl.signal);
     if (busy !== ctl) return;
     const text = String(d?.text ?? '').replace(/\s*\u2014\s*/g, ', ').trim(); if (!text) throw { code: 'empty' };
-    clearBusy(); $('q').value = '';
+    busy = null; clearBusy(); $('q').value = '';   // the answer's in, but her voice may still be arriving
+    if (sampleReady) showLeft({ you: 20 - ++tried, all: 50 - tried });   // the private preview has no limit, so this only shows how the line looks
     if (d.kind === true) return beKind(text, q);
-    show(q, 'live'); mood.brow = 1; const talking = speak(text, d.audio); mood.sniffing = soundOn; await talking; mood.brow = 0;
+    show(q, 'live'); mood.brow = 1; const talking = speak(text, d.sound); mood.sniffing = soundOn && !d.sound; await talking; mood.brow = 0;
   } catch (e) {
     if (busy !== ctl) return;
     clearBusy(); $('asked').textContent = q; $('said').textContent = '';
@@ -741,6 +815,7 @@ async function ask(q) {
 
 $('chips').innerHTML = '<p>Or try one of these</p>' + TRY.map(q => `<button type="button">${q}</button>`).join('');
 $('chips').onclick = e => { const b = e.target.closest('button'); if (b) ask(b.textContent); };
+if (!sampleReady) fetch('/api/spirit').then(r => r.ok ? r.json() : 0).then(d => { if (d.left) showLeft(d.left, d.each); }).catch(() => {});   // reads the count, and asks nothing
 $('form').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) ask(q); else $('q').focus(); };
 $('stop').onclick = () => { stopTalking(); mood.brow = 0; };
 $('sound').onclick = () => { soundOn = !soundOn; $('sound').textContent = soundOn ? 'Sound is on' : 'Sound is off'; $('sound').setAttribute('aria-pressed', soundOn); if (!soundOn) stopTalking(); };
