@@ -396,7 +396,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------- 1. Suggested questions. Only the questions are written here. Claude writes every answer. ---------- */
-const TRY = ["What happens to my job?", "Will robots take over?", "Will I ever own a flying car?", "Can a robot fold my laundry?", "Who wins the thermostat?", "What will kids do in school?"];
+const TRY = ["What happens to my job?", "Will robots take over?", "Will I ever own a flying car?", "Can a robot fold my laundry?", "Who will win the World Cup?", "What will kids do in school?"];
 
 /* ---------- 2. When the act stops. The one message written ahead of time: it has to work even if the AI is down. ---------- */
 const STRUGGLE = /\b(suicid\w*|kill(ing)? (myself|me)|end(ing)? (it all|my life|myself)|(want|wanna|need) to die|(don'?t|do not) (want to|wanna) (live|be here|be alive|exist|wake up)|hurt(ing)? myself|self[- ]?harm\w*|no (reason|point) (to|in) (live|living|going on)|better off without me|can'?t (go on|take (it|this) any ?more))\b/i;
