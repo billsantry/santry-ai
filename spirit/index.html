@@ -743,12 +743,12 @@ function beKind(text, q) {
 /* Every question, typed or tapped, goes to Claude. In this private preview that's through the viewer's own Claude
    account. On santry.ai it's /api/spirit, which holds the key. */
 const persona = $('persona')?.textContent.trim();   // only in the private preview; on santry.ai the server has it
-const someHabit = () => { const all = $('habits').textContent.trim().replace('Habit: ', '').split(' | '); return all[Math.random() * all.length | 0]; };   // the server picks its own
+const someWord = () => { const all = $('words').textContent.trim().split(' | '); return all[Math.random() * all.length | 0]; };   // the server picks its own
 const sampleReady = self.claude?.use ? self.claude.use('sample').catch(() => null) : null;
 async function askLive(question, signal) {
   if (sampleReady) {
     const sample = await sampleReady; if (!sample) throw { code: 'off' };
-    return sample.json(persona + '\n\nA visitor asks Spirit:\n' + JSON.stringify(question) + '\n\nA human habit to start from:\n' + someHabit(), { cache: false, signal });
+    return sample.json(persona + '\n\nA visitor asks Spirit:\n' + JSON.stringify(question) + '\n\nPicked at random:\n' + someWord(), { cache: false, signal });
   }
   const r = await fetch('/api/spirit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, sound: soundOn && !!ACtx, stream: true }), signal }).catch(() => { throw { code: 'off' }; });
   if (r.ok && /octet-stream/.test(r.headers.get('content-type'))) return wordsThenVoice(r.body.getReader());
