@@ -534,7 +534,7 @@ const SPELL = .068, HZ = 24000;   // seconds her voice takes for one step of the
 // Plays her voice while it's still being made. more() gives the next bytes, or nothing when that was all.
 // Resolves true once she's done, false if the phone holds the sound back. Throws if there was nothing to play.
 async function playLive(more, lines, started, gone) {
-  let odd = null, pcm = new Float32Array(0), sent = 0, next = 0;
+  let hz = HZ, odd = null, pcm = new Float32Array(0), sent = 0, next = 0;
   const nodes = [], g = ac.createGain(); g.connect(ac.destination);
   source = { stop() { for (const s of nodes) { s.onended = null; try { s.stop(); } catch {} } } };
   let sum = .12; const guess = lines.map(l => [sum, sum += l.track.length * SPELL]);
@@ -549,19 +549,19 @@ async function playLive(more, lines, started, gone) {
   const push = end => {
     if (!sent) { started(); talk.clip = clip; talk.at = next = ac.currentTime + .08; talk.lag = Math.min(.3, ac.outputLatency || ac.baseLatency || 0); }
     const late = ac.currentTime + .02 - next; if (late > 0) { next += late; talk.at += late; }   // the line went quiet for a moment, so her mouth waits too
-    const s = ac.createBufferSource(), b = ac.createBuffer(1, end - sent, HZ); b.getChannelData(0).set(pcm.subarray(sent, end));
-    s.buffer = b; s.connect(g); s.start(next); nodes.push(s); next += (end - sent) / HZ; sent = end;
-    clip.open = openness(pcm, HZ);
+    const s = ac.createBufferSource(), b = ac.createBuffer(1, end - sent, hz); b.getChannelData(0).set(pcm.subarray(sent, end));
+    s.buffer = b; s.connect(g); s.start(next); nodes.push(s); next += (end - sent) / hz; sent = end;
+    clip.open = openness(pcm, hz);
   };
   // Joins go where it's quietest, so nobody hears them
-  const quietest = () => { const w = HZ / 200, from = Math.max(sent + w, pcm.length - HZ * .25 | 0); let at = pcm.length, low = 1e9; for (let k = from; k + w <= pcm.length; k += w) { let e = 0; for (let n = k; n < k + w; n++) e += Math.abs(pcm[n]); if (e < low) { low = e; at = k + (w >> 1); } } return at; };
+  const quietest = () => { const w = hz / 200, from = Math.max(sent + w, pcm.length - hz * .25 | 0); let at = pcm.length, low = 1e9; for (let k = from; k + w <= pcm.length; k += w) { let e = 0; for (let n = k; n < k + w; n++) e += Math.abs(pcm[n]); if (e < low) { low = e; at = k + (w >> 1); } } return at; };
   try {
-    for (let bytes; (bytes = await more()); ) { if (gone()) { more.cancel?.(); return true; } add(bytes); if (pcm.length - sent > HZ * (sent ? .5 : .7)) push(quietest()); }
+    for (let bytes; (bytes = await more()); ) { if (gone()) { more.cancel?.(); return true; } if (bytes.getChannelData) { pcm = bytes.getChannelData(0); hz = bytes.sampleRate; continue; } add(bytes); if (pcm.length - sent > hz * (sent ? .5 : .7)) push(quietest()); }
   } catch (e) { if (!sent) throw e; }   // it broke off halfway: say what there is
   if (gone()) return true;
-  if (pcm.length < HZ * .3) throw 'silent';
+  if (pcm.length < hz * .3) throw 'silent';
   if (pcm.length > sent) push(pcm.length);
-  try { clip.segs = sentenceTimes(pcm, HZ, lines); } catch {}
+  try { clip.segs = sentenceTimes(pcm, hz, lines); } catch {}
   const from = ac.currentTime, t = now(), left = next - from;
   while (!gone() && ac.currentTime < next + .05) { await wait(80); if (now() - t > 1500 && ac.currentTime - from < .1) { source?.stop(); return false; } if (now() - t > (left + 4) * 1000) break; }
   return true;
@@ -767,8 +767,14 @@ async function wordsThenVoice(reader) {
     return JSON.parse(new TextDecoder().decode(all));
   };
   const d = await line(); if (d.left) showLeft(d.left);
-  let told = false;
-  const sound = async () => { if (!told) { told = true; if ((await line()).voice !== 'pcm_24000') throw 'no voice'; } return more(); };
+  let as = '';
+  const sound = async () => {
+    if (!as) { as = (await line()).voice; if (!/^(pcm|mp3)_/.test(as)) throw 'no voice'; }
+    if (as[0] === 'p') return more();
+    if (as === 'mp3_done') return null;
+    const parts = []; for (let b; (b = await more()); ) parts.push(b); as = 'mp3_done';
+    const mp3 = await new Blob(parts).arrayBuffer(); return new Promise((ok, no) => { const d = ac.decodeAudioData(mp3, ok, no); d?.then?.(ok, no); });
+  };
   sound.cancel = more.cancel;
   return { ...d, sound };
 }
